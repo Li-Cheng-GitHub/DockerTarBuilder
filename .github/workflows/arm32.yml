@@ -16,18 +16,73 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
+    - name: Clean up Docker to free space
+      run: |
+        set -eo pipefail
+        docker system prune -a -f
+        docker volume prune -f
+
+    - name: Validate input
+      run: |
+        set -eo pipefail
+        images="${{ github.event.inputs.docker_images }}"
+        if [ -z "$images" ]; then
+          echo "::error::No Docker images specified. Please provide at least one image name."
+          exit 1
+        fi
+
     - name: Pull Docker Images and Package
       run: |
+        set -eo pipefail
         images="${{ github.event.inputs.docker_images }}"
-          IFS=',' read -r -a image_array <<< "$images"
-          for image in "${image_array[@]}"; do
-            docker pull "${image}" --platform "linux/arm/v7"
-            image_name="${image//\//_}"
-            image_name="${image_name//:/_}"
-            docker save "${image}" -o "${image_name}-arm32.tar"
-            gzip -c "${image_name}-arm32.tar" > "${image_name}-arm32.tar.gz"
-            rm "${image_name}-arm32.tar"
-          done
+        IFS=',' read -r -a image_array <<< "$images"
+        failed_images=()
+        for image in "${image_array[@]}"; do
+          image=$(echo "$image" | xargs)  # trim whitespace
+          if [ -z "$image" ]; then
+            echo "::warning::Skipping empty image name"
+            continue
+          fi
+          echo "::group::Processing ${image}"
+          if ! docker pull "${image}" --platform "linux/arm/v7"; then
+            echo "::error::Failed to pull image: ${image}"
+            failed_images+=("${image}")
+            echo "::endgroup::"
+            continue
+          fi
+          image_name="${image//\//_}"
+          image_name="${image_name//:/_}"
+          if ! docker save "${image}" -o "${image_name}-arm32.tar"; then
+            echo "::error::Failed to save image: ${image}"
+            failed_images+=("${image}")
+            echo "::endgroup::"
+            continue
+          fi
+          if ! gzip -c "${image_name}-arm32.tar" > "${image_name}-arm32.tar.gz"; then
+            echo "::error::Failed to compress image: ${image}"
+            failed_images+=("${image}")
+            echo "::endgroup::"
+            continue
+          fi
+          rm -f "${image_name}-arm32.tar"
+          echo "Successfully packaged: ${image}"
+          echo "::endgroup::"
+        done
+        if [ ${#failed_images[@]} -gt 0 ]; then
+          echo "::error::The following images failed: ${failed_images[*]}"
+          exit 1
+        fi
+
+    - name: Verify artifacts exist
+      run: |
+        set -eo pipefail
+        count=$(find "$GITHUB_WORKSPACE" -name "*.tar.gz" | wc -l)
+        if [ "$count" -eq 0 ]; then
+          echo "::error::No .tar.gz files were generated. Something went wrong."
+          exit 1
+        fi
+        echo "Found $count .tar.gz file(s):"
+        find "$GITHUB_WORKSPACE" -name "*.tar.gz" -exec ls -lh {} \;
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
