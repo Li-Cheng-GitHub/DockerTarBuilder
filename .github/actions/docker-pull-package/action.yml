@@ -1,0 +1,30 @@
+name: 'Docker Pull and Package'
+description: 'Pull Docker images for a specified platform and package them as .tar.gz files'
+
+inputs:
+  docker_images:
+    description: 'Comma-separated list of Docker image names'
+    required: true
+  platform:
+    description: 'Target platform (e.g., linux/arm64, linux/amd64, linux/arm/v7)'
+    required: true
+  arch_suffix:
+    description: 'Architecture suffix for output filenames (e.g., arm64, amd64, arm32)'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Pull Docker Images and Package
+      shell: bash
+      run: |
+        images="${{ inputs.docker_images }}"
+        IFS=',' read -r -a image_array <<< "$images"
+        for image in "${image_array[@]}"; do
+          docker pull "${image}" --platform "${{ inputs.platform }}"
+          image_name="${image//\//_}"
+          image_name="${image_name//:/_}"
+          docker save "${image}" -o "${image_name}-${{ inputs.arch_suffix }}.tar"
+          gzip -c "${image_name}-${{ inputs.arch_suffix }}.tar" > "${image_name}-${{ inputs.arch_suffix }}.tar.gz"
+          rm "${image_name}-${{ inputs.arch_suffix }}.tar"
+        done
